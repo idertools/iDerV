@@ -22,28 +22,35 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
-fun VpsConsole() {
+fun VpsConsole(
+    isServiceRunning: Boolean
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val clipboardManager = LocalClipboardManager.current
+    val nodeName by NodeTokenManager.nodeName.collectAsStateWithLifecycle()
+
     var command by remember { mutableStateOf("") }
     val logs = remember {
         mutableStateListOf(
-            "Welcome to Mobile VPS Console",
-            "ider VPS local Node v1.0 [Online]",
-            "Ketik 'help' untuk daftar perintah yang tersedia."
+            "ider VPS Local Console (Tanpa Termux)",
+            "Node ID: ${nodeName.ifBlank { "ider-vps" }}",
+            "Ketik 'help' untuk melihat perintah nyata (web, file, SQLite)."
         )
     }
     val listState = rememberLazyListState()
-    val coroutineScope = rememberCoroutineScope()
-    val context = LocalContext.current
-    val clipboardManager = LocalClipboardManager.current
-    val localIp = remember { NetworkUtils.getLocalIpAddress() }
 
     LaunchedEffect(logs.size) {
         if (logs.isNotEmpty()) {
@@ -54,46 +61,18 @@ fun VpsConsole() {
     fun executeCommand(cmd: String) {
         val trimmed = cmd.trim()
         if (trimmed.isEmpty()) return
-
-        logs.add("root@ider-vps:~# $trimmed")
-
-        when (trimmed.lowercase()) {
-            "help" -> {
-                logs.add("Available commands:")
-                logs.add("  status     - Tampilkan status sistem VPS")
-                logs.add("  docker ps  - Tampilkan daftar kontainer aktif")
-                logs.add("  ip a       - Tampilkan alamat IP lokal")
-                logs.add("  uptime     - Waktu aktif node")
-                logs.add("  clear      - Bersihkan layar konsol")
-            }
-            "clear" -> {
-                logs.clear()
-                logs.add("Konsol dibersihkan.")
-            }
-            "status" -> {
-                logs.add("[SYS] IDER VPS Node: RUNNING")
-                logs.add("[NET] Local IP: $localIp")
-                logs.add("[SSH] Port 2222: ACTIVE")
-                logs.add("[MEM] 1.8GB / 3.6GB Used")
-            }
-            "docker ps" -> {
-                logs.add("CONTAINER ID   IMAGE                 STATUS    PORTS")
-                logs.add("c1-ai-assist   agent-llm:latest      Up 2h     8080/tcp")
-                logs.add("c2-nginx-web   nginx:alpine          Up 2h     80,443/tcp")
-                logs.add("c3-db-server   postgres:16           Paused    5432/tcp")
-            }
-            "ip a", "ip" -> {
-                logs.add("1: lo: <LOOPBACK,UP> inet 127.0.0.1/8")
-                logs.add("2: wlan0: <BROADCAST,UP> inet $localIp/24")
-            }
-            "uptime" -> {
-                logs.add(" 12:45:00 up 2:15, load average: 0.35, 0.40, 0.28")
-            }
-            else -> {
-                logs.add("bash: $trimmed: command not found (ketik 'help' untuk panduan)")
-            }
-        }
         command = ""
+        logs.add("${nodeName.ifBlank { "ider-vps" }}:~# $trimmed")
+
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                NodeCommandExecutor.execute(context, trimmed)
+            }
+            if (result.clearConsole) {
+                logs.clear()
+            }
+            logs.addAll(result.outputLines)
+        }
     }
 
     Column(
@@ -101,12 +80,11 @@ fun VpsConsole() {
             .fillMaxSize()
             .background(Color(0xFF121417))
     ) {
-        // Console Header Bar with Copy & Clear buttons
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(Color(0xFF1E2229))
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -114,11 +92,14 @@ fun VpsConsole() {
                 Box(
                     modifier = Modifier
                         .size(8.dp)
-                        .background(Color(0xFF10B981), shape = RoundedCornerShape(4.dp))
+                        .background(
+                            if (isServiceRunning) Color(0xFF10B981) else Color(0xFF94A3B8),
+                            shape = RoundedCornerShape(4.dp)
+                        )
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Terminal Session",
+                    text = if (isServiceRunning) "Console [ONLINE]" else "Console [OFFLINE]",
                     color = Color.White,
                     fontSize = 13.sp,
                     fontFamily = FontFamily.Monospace
@@ -128,11 +109,10 @@ fun VpsConsole() {
             Row {
                 IconButton(
                     onClick = {
-                        val fullLog = logs.joinToString("\n")
-                        clipboardManager.setText(AnnotatedString(fullLog))
+                        clipboardManager.setText(AnnotatedString(logs.joinToString("\n")))
                         Toast.makeText(context, "Log terminal disalin!", Toast.LENGTH_SHORT).show()
                     },
-                    modifier = Modifier.size(32.dp)
+                    modifier = Modifier.testTag("copy_console_log_button")
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.ContentCopy,
@@ -147,19 +127,18 @@ fun VpsConsole() {
                         logs.clear()
                         logs.add("Konsol dibersihkan.")
                     },
-                    modifier = Modifier.size(32.dp)
+                    modifier = Modifier.testTag("clear_console_button")
                 ) {
                     Icon(
                         imageVector = Icons.Default.DeleteSweep,
                         contentDescription = "Bersihkan Konsol",
                         tint = Color(0xFFA0AEC0),
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
         }
 
-        // Terminal Output Screen
         LazyColumn(
             modifier = Modifier
                 .weight(1f)
@@ -169,10 +148,11 @@ fun VpsConsole() {
         ) {
             items(logs) { log ->
                 val textColor = when {
-                    log.startsWith("root@") -> Color(0xFF38BDF8)
-                    log.startsWith("bash:") -> Color(0xFFF87171)
+                    log.contains(":~#") -> Color(0xFF38BDF8)
+                    log.startsWith("error:") -> Color(0xFFF87171)
+                    log.startsWith("[OK]") -> Color(0xFF4ADE80)
                     log.startsWith("[") -> Color(0xFFFBBF24)
-                    else -> Color(0xFF4ADE80)
+                    else -> Color(0xFFCBD5E1)
                 }
                 Text(
                     text = log,
@@ -185,42 +165,51 @@ fun VpsConsole() {
             }
         }
 
-        // Quick Command Shortcuts
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(Color(0xFF181B20))
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            listOf("help", "status", "docker ps", "ip a", "uptime").forEach { cmd ->
-                Surface(
-                    onClick = { executeCommand(cmd) },
-                    shape = RoundedCornerShape(8.dp),
-                    color = Color(0xFF282F3B)
-                ) {
-                    Text(
-                        text = cmd,
-                        color = Color(0xFFCBD5E1),
-                        fontSize = 12.sp,
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
+            Text(
+                text = "Pintasan perintah (ketuk untuk menjalankan langsung):",
+                color = Color(0xFF94A3B8),
+                fontSize = 11.sp,
+                modifier = Modifier.padding(start = 12.dp, top = 6.dp)
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf("help", "status", "services", "ls", "db list", "ip", "uptime").forEach { cmd ->
+                    Surface(
+                        onClick = { executeCommand(cmd) },
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color(0xFF282F3B)
+                    ) {
+                        Text(
+                            text = cmd,
+                            color = Color(0xFFCBD5E1),
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                        )
+                    }
                 }
             }
         }
 
-        // Terminal Input Field
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(Color(0xFF1E2229))
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "root@ider-vps:~#",
+                text = "node:~#",
                 color = Color(0xFF38BDF8),
                 fontFamily = FontFamily.Monospace,
                 fontSize = 12.sp,
@@ -229,7 +218,9 @@ fun VpsConsole() {
             TextField(
                 value = command,
                 onValueChange = { command = it },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("console_command_input"),
                 colors = TextFieldDefaults.colors(
                     focusedContainerColor = Color.Transparent,
                     unfocusedContainerColor = Color.Transparent,
@@ -244,20 +235,19 @@ fun VpsConsole() {
                     fontSize = 13.sp
                 ),
                 singleLine = true,
-                placeholder = {
-                    Text("Ketik perintah...", color = Color.Gray, fontSize = 13.sp)
-                },
+                placeholder = { Text("Ketik perintah...", color = Color.Gray, fontSize = 13.sp) },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(onSend = { executeCommand(command) })
             )
             IconButton(
                 onClick = { executeCommand(command) },
-                modifier = Modifier.size(40.dp)
+                modifier = Modifier.testTag("console_send_button")
             ) {
                 Icon(
                     Icons.Default.Send,
                     contentDescription = "Kirim",
-                    tint = Color(0xFF4ADE80)
+                    tint = Color(0xFF4ADE80),
+                    modifier = Modifier.size(20.dp)
                 )
             }
         }

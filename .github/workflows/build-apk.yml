@@ -28,27 +28,49 @@ jobs:
         gradle-version: '9.3.1'
 
     - name: Prepare Secrets and Keystore
+      env:
+        ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+        KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
       run: |
         # Accept Android SDK licenses
         yes | sdkmanager --licenses || true
-        # Restore or auto-generate debug.keystore if missing
-        if [ -f "debug.keystore.base64" ]; then
-          base64 -d debug.keystore.base64 > debug.keystore
-        fi
-        if [ ! -f "debug.keystore" ]; then
-          keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-        fi
         # Ensure .env exists to prevent build failures
         touch .env
 
+        # If release keystore secrets are configured, use consistent release signing
+        if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+          echo "Using release signing keystore from GitHub Secrets."
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
+          echo "SIGNING_MODE=release" >> "$GITHUB_ENV"
+        else
+          echo "::warning::Release keystore secrets (ANDROID_KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD) are not set. Falling back to debug build; users will not be able to update in place across builds until release secrets are configured."
+          if [ -f "debug.keystore.base64" ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          fi
+          if [ ! -f "debug.keystore" ]; then
+            keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          echo "SIGNING_MODE=debug" >> "$GITHUB_ENV"
+        fi
+
     - name: Build APK with Gradle
+      env:
+        KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+        STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+        KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
       run: |
         if [ ! -f "gradlew" ]; then
           gradle wrapper --gradle-version 9.3.1
         fi
         chmod +x gradlew
-        ./gradlew assembleDebug --stacktrace --no-daemon
-        cp app/build/outputs/apk/debug/app-debug.apk ider-vps.apk
+        if [ "$SIGNING_MODE" = "release" ]; then
+          ./gradlew assembleRelease --stacktrace --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk ider-vps.apk
+        else
+          ./gradlew assembleDebug --stacktrace --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk ider-vps.apk
+        fi
 
     - name: Upload APK as Workflow Artifact
       uses: actions/upload-artifact@v4
@@ -60,12 +82,12 @@ jobs:
       uses: softprops/action-gh-release@v2
       with:
         tag_name: v1.0.${{ github.run_number }}
-        name: "ider VPS v1.0.${{ github.run_number }}"
+        name: "ider VPS v1.0.${{ github.run_number }} (${{ env.SIGNING_MODE }})"
         make_latest: true
         body: |
-          🚀 **ider VPS (Local Node Android) - Build #${{ github.run_number }}**
-          
-          Unduh file APK resmi di bawah ini dan pasang langsung di smartphone Android Anda.
+          🚀 **ider VPS (Local Node Android) - Build #${{ github.run_number }} (${{ env.SIGNING_MODE }})**
+
+          Unduh file APK di bawah ini dan pasang langsung di smartphone Android Anda.
           - File: `ider-vps.apk`
           - Versi: `v1.0.${{ github.run_number }}`
           - Tipe: Android Application Package (Direct Install)
@@ -73,4 +95,3 @@ jobs:
           ider-vps.apk
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
